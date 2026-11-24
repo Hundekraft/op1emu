@@ -11,6 +11,8 @@
 #include <queue>
 #include <memory>
 
+class UsbDownstreamDevice;
+
 struct __attribute__ ((__packed__)) USBSetupBytes {
     union {
         struct {
@@ -105,6 +107,7 @@ struct USBDMAChannel {
 class USB: public RegisterDevice, public USBDevice {
 public:
     USB(u32 baseAddr);
+    ~USB() override;
 
     void BindInterrupt(int int0, int int1, int int2, int dmaint, InterruptHandler callback);
 
@@ -133,6 +136,13 @@ public:
     // The host's half of that: a request came in from the USB/IP loop.
     bool HostRequestPending() const { return enabled.load(std::memory_order_relaxed) && hostRequest_.load(std::memory_order_acquire); }
 
+    // Host mode (usb_host.cpp): a device behind an OTG adapter, and guest
+    // time for its script. Without one the controller is device-only, as before.
+    void SetDownstream(std::unique_ptr<UsbDownstreamDevice> device);
+    void SetTimeSource(std::function<uint64_t()> nowNs) { nowNs_ = std::move(nowNs); }
+    // The guest started a session with the adapter in: the controller is the A-device (host).
+    bool HostActive() const;
+
     u32 Read32(u32 offset) override {
         touched_ = true;
         return RegisterDevice::Read32(offset);
@@ -153,6 +163,31 @@ protected:
     std::size_t readDeviceToHostFIFO(int ep, u8* data, std::size_t length);
 
 protected:
+    // Host mode (usb_host.cpp). HostRead/HostWrite return false for a register they leave to device mode.
+    bool HostRead(u32 offset, u32* value);
+    bool HostWrite(u32 offset, u32 value);
+    bool HostService();                    // ProcessTransfer(): true in host mode (the device path is skipped)
+    void HostControl(u32 csr0);
+    u32 HostOffset(u32 offset) const;      // the indexed 0x40..0x6F block -> the endpoint's own block
+    uint64_t NowNs() const { return nowNs_ ? nowNs_() : 0; }
+
+    std::unique_ptr<UsbDownstreamDevice> downstream_;
+    std::function<uint64_t()> nowNs_;
+    bool session_ = false;                 // USB_OTG_DEV_CTL SESSION
+    bool resetting_ = false;               // POWER RESET held
+    bool devConnected_ = false;            // CONNECT raised, DISCONNECT not yet
+    u8 hostIntrUsb_ = 0;                   // INTRUSB CONNECT (0x10) / DISCONNECT (0x20), W1C
+    u16 hostCsr0_ = 0;                     // host CSR0 status bits (RXSTALL, ERROR, NAKTIMEOUT)
+    u16 hostRxCsr_[USB_NUM_ENDPOINTS] = {};    // host RXCSR status bits (RXSTALL, ERROR)
+    bool hostRxReq_[USB_NUM_ENDPOINTS] = {};   // REQPKT: an IN token outstanding (retried until the device has data)
+    u8 hostRxTarget_[USB_NUM_ENDPOINTS] = {};  // RXTYPE bits 0..3
+    u8 hostTxTarget_[USB_NUM_ENDPOINTS] = {};  // TXTYPE bits 0..3
+    USBSetupBytes hostSetup_ = {};
+    std::vector<uint8_t> hostCtrlOut_, hostCtrlIn_;
+    std::size_t hostCtrlInPos_ = 0;
+    bool hostCtrlOk_ = false;
+    int hostPendingAddr_ = -1;             // SET_ADDRESS, applied after its status stage
+
     // Since the last ProcessWithInterrupt(): a guest access, a host request.
     bool touched_ = true;
     std::atomic<bool> hostRequest_{false};

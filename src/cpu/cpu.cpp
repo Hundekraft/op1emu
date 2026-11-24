@@ -22,6 +22,7 @@
 #include "jtag.h"
 #include "rtc.h"
 #include "usb.h"
+#include "usb_host_device.h"
 #include "sport.h"
 #include "emu.h"
 #include <pthread.h>
@@ -196,6 +197,8 @@ BlackFinCpu::BlackFinCpu(bool deterministic) : time_(deterministic), pc(0) {
     devices.emplace_back(std::make_shared<OTP>(0xFFC03600, "otp.bin"));
     std::shared_ptr<USB> usb = std::make_shared<USB>(0xFFC03800);
     usb->BindInterrupt(IRQ_USB_INT0, IRQ_USB_INT1, IRQ_USB_INT2, IRQ_USB_DMAINT, irqHandler);
+    usb->SetDownstream(UsbDownstreamFromEnv());          // OP1EMU_USBHOST_MIDI: a keyboard behind an OTG adapter
+    usb->SetTimeSource([this] { return time_.Nanoseconds(); });
     devices.emplace_back(usb);
     this->usb = usb;
     serviced_.usb = usb;

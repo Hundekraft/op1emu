@@ -1,10 +1,11 @@
 #include "usb.h"
+#include "usb_host_device.h"
 #include "emu.h"
 #include "utils/log.h"
 #include <cstring>
 #include <algorithm>
 
-// TODO: support HOST mode
+// Host mode: usb_host.cpp (a device behind an OTG adapter, OP1EMU_USBHOST_MIDI).
 
 // FIFO sizes
 constexpr const static int USB_EP0_FIFO_SIZE      = 64;
@@ -256,6 +257,10 @@ USB::USB(u32 baseAddr): RegisterDevice("USB", baseAddr, 0x500) {
 
 void USB::Read(u32 offset, void* buffer, u32 length) {
     touched_ = true;
+    if (u32 v; length <= 4 && HostRead(offset, &v)) {
+        std::memcpy(buffer, &v, length);
+        return;
+    }
     // Special handling for EP0 FIFO address + 4
     if (offset == 0x84) {
         auto& ep0 = endpoints[0];
@@ -271,6 +276,11 @@ void USB::Read(u32 offset, void* buffer, u32 length) {
 
 void USB::Write(u32 offset, const void* buffer, u32 length) {
     touched_ = true;
+    if (length <= 4) {
+        u32 v = 0;
+        std::memcpy(&v, buffer, length);
+        if (HostWrite(offset, v)) return;
+    }
     RegisterDevice::Write(offset, buffer, length);
 }
 
@@ -446,6 +456,10 @@ void USB::CancelPending() {
 
 void USB::ProcessTransfer() {
     if (!enabled) return;
+    if (downstream_ && HostService()) {
+        UpdateInterrupts();
+        return;
+    }
     std::lock_guard<std::mutex> lock(mutex);
 
     for (int i = 0; i < USB_NUM_ENDPOINTS; i++) {

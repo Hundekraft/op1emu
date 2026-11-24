@@ -220,6 +220,12 @@ silence as before.
 from the I2C expander at 0x27 (an MCP23008; bit 6 = line in, key 0x38, bit 7 = headphones, key 0x39) and
 switches the input source to line, so `OP1EMU_AUDIO_IN` is the line signal. Unset, both are unplugged as before.
 
+`OP1EMU_USBHOST_MIDI="attach@4;on@8:0:60:100;off@8.5:0:60;cc@9:0:1:64;detach@12"` puts a class-compliant
+USB-MIDI keyboard behind an OTG adapter (guest seconds; channel 0..15). The controller's host mode answers a
+guest that starts a session (`USB_OTG_DEV_CTL` SESSION): connect / disconnect, bus reset, control transfers on
+EP0 and bulk IN / OUT by PIO (`src/cpu/usb_host.cpp`, `src/cpu/usb_host_device.cpp`; test `op1-usb-host-test`).
+Unset, the controller is device-only as before and `USB_OTG_DEV_CTL` reads 0.
+
 `OP1EMU_TRACE_DIR=dir` writes an aggregated execution trace for firmware
 mapping: the blocks that ran, MMR accesses and interrupts, as TSV files per
 phase (`src/cpu/trace.h`). The headless command `trace NAME` starts a new phase.
