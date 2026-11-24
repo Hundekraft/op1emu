@@ -22,6 +22,7 @@
 #include "jtag.h"
 #include "rtc.h"
 #include "usb.h"
+#include "power_ic.h"
 #include "usb_host_device.h"
 #include "sport.h"
 #include "emu.h"
@@ -199,6 +200,8 @@ BlackFinCpu::BlackFinCpu(bool deterministic) : time_(deterministic), pc(0) {
     usb->BindInterrupt(IRQ_USB_INT0, IRQ_USB_INT1, IRQ_USB_INT2, IRQ_USB_DMAINT, irqHandler);
     usb->SetDownstream(UsbDownstreamFromEnv());          // OP1EMU_USBHOST_MIDI: a keyboard behind an OTG adapter
     usb->SetTimeSource([this] { return time_.Nanoseconds(); });
+    powerIc = std::make_shared<PowerIC>(0x09);
+    usb->SetVbusSource([pic = powerIc] { return pic->VbusOn(); });
     devices.emplace_back(usb);
     this->usb = usb;
     serviced_.usb = usb;
@@ -311,7 +314,7 @@ BlackFinCpu::BlackFinCpu(bool deterministic) : time_(deterministic), pc(0) {
     twi->AttachPeripheral(std::make_shared<DummyI2CPeripheral>(0x1a, 0x0)); // Dummy I2C device
     twi->AttachPeripheral(std::make_shared<DummyI2CPeripheral>(0x18, 0x0)); // Dummy I2C device
     twi->AttachPeripheral(std::make_shared<DummyI2CPeripheral>(0x58, 0x0)); // Dummy I2C device
-    twi->AttachPeripheral(std::make_shared<DummyI2CPeripheral>(0x09, 0x0)); // Dummy I2C device
+    twi->AttachPeripheral(powerIc);                                      // 0x09: the 5 V out for USB host mode
     twi->AttachPeripheral(std::make_shared<DummyI2CPeripheral>(0x4a, 0x0)); // probably ADC?
     twi->AttachPeripheral(std::make_shared<DummyI2CPeripheral>(0x64, 0x3C)); // LTC2941 battgauge
     twi->AttachPeripheral(std::make_shared<DummyI2CPeripheral>(0x11, 0x80)); // Si4713? FM radio

@@ -292,6 +292,7 @@ protected:
     std::shared_ptr<NFC> nfc;
     std::shared_ptr<GPTimer> gptimer;
     std::shared_ptr<USBDevice> usb;
+    std::shared_ptr<class PowerIC> powerIc;   // I2C 0x09: the 5 V out for USB host mode (power_ic.h)
     std::shared_ptr<SPORT> sport0;
     std::shared_ptr<SPORT> sport1;
     std::shared_ptr<ADXL345> adxl345;

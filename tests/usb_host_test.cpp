@@ -25,9 +25,11 @@ constexpr u32 EP1 = 0x240, RXMAXP = 0x08, RXCSR = 0x0C, RXCOUNT = 0x10, RXTYPE =
 struct Bus {
     USB usb{0xFFC03800};
     uint64_t now = 0;
+    bool boost = false;                                  // the power IC's 5 V out
     Bus() {
         usb.BindInterrupt(52, 53, 54, 55, [](int, int) {});
         usb.SetTimeSource([this] { return now; });
+        usb.SetVbusSource([this] { return boost; });
     }
     u16 Rd(u32 off) { u16 v = 0; usb.Read(off, &v, 2); return v; }
     void Wr(u32 off, u16 v) { usb.Write(off, &v, 2); }
@@ -97,7 +99,14 @@ void EnumerateAndNote() {
     b.now = 1000000000ULL;
     Require(b.Rd(DEVCTL) == 0x00, "adapter in, no session: ID grounded");
     b.Wr(DEVCTL, 1);
-    Require((b.Rd(DEVCTL) & 0x85) == 0x05, "session with the adapter: A-device, host mode");
+    Require(b.Rd(DEVCTL) == 0x01, "session with the adapter, no 5 V: A-device, VBUS low, no host mode");
+    b.Service();
+    Require(!(b.Rd(INTRUSB) & 0x10) && !b.usb.HostActive(), "no 5 V: no CONNECT");
+    b.Wr(DEVCTL, 0);
+    b.boost = true;                                       // the power IC's reg 1 bit 0
+    Require(b.Rd(DEVCTL) == 0x18, "5 V on, no session: VBUS valid");
+    b.Wr(DEVCTL, 1);
+    Require((b.Rd(DEVCTL) & 0x9D) == 0x1D, "session with the adapter and 5 V: A-device, host mode, VBUS valid");
     b.Service();
     Require(b.Rd(INTRUSB) & 0x10, "CONNECT");
     b.Wr(INTRUSB, 0x10);
@@ -137,6 +146,17 @@ void EnumerateAndNote() {
     b.Wr(EP1 + RXCSR, 0x20);                              // clear RXPKTRDY, next IN
     b.Service();
     Require(!(b.Rd(EP1 + RXCSR) & 1), "NAK when nothing is left");
+
+    b.boost = false;                                      // the 5 V fails under host mode
+    b.Service();
+    Require(b.Rd(INTRUSB) & 0x80, "VBUSERROR when the 5 V goes");
+    Require(b.Rd(INTRUSB) & 0x20, "and DISCONNECT");
+    Require(!b.usb.HostActive(), "no host mode without 5 V");
+    b.Wr(INTRUSB, 0xA0);
+    b.boost = true;
+    b.Service();
+    Require(b.Rd(INTRUSB) & 0x10, "5 V back: CONNECT again");
+    b.Wr(INTRUSB, 0x10);
 
     b.now = 5000000000ULL;
     b.Service();

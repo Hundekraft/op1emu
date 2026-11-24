@@ -3,7 +3,11 @@
 // driver: session, connect / disconnect, bus reset, control transfers on EP0
 // and bulk / interrupt IN and OUT on the other endpoints. Not modelled: DMA,
 // speed negotiation (the device is full speed), data toggles, NAK limits,
-// babble, VBUS errors, suspend, the VBUS control interrupts (USB_OTG_VBUS_IRQ).
+// babble, suspend, SRP, the VBUS control interrupts (USB_OTG_VBUS_IRQ).
+// VBUS comes from the power IC's 5 V out (SetVbusSource): with it off a session
+// reads the ID pin only (A plug 0x01, B plug 0x81), with it on the VBUS bits
+// read valid (0x18) and an A-device session is in host mode; the 5 V going off
+// under host mode raises VBUSERROR (0x80) in INTRUSB.
 //
 // Bits (Linux drivers/usb/musb/musb_regs.h; the BF52x register names in
 // tools/re/data/bf52x_mmr.json):
@@ -44,7 +48,7 @@ USB::~USB() = default;
 
 void USB::SetDownstream(std::unique_ptr<UsbDownstreamDevice> device) { downstream_ = std::move(device); }
 
-bool USB::HostActive() const { return downstream_ && session_ && downstream_->AdapterIn(NowNs()); }
+bool USB::HostActive() const { return downstream_ && session_ && Boost() && downstream_->AdapterIn(NowNs()); }
 
 u32 USB::HostOffset(u32 offset) const {
     if (offset >= 0x40 && offset < 0x70) return 0x200 + index * 0x40 + (offset - 0x40);
@@ -56,9 +60,11 @@ bool USB::HostRead(u32 offset, u32* value) {
     if (offset == kDevCtl) {
         const uint64_t now = NowNs();
         const bool adapter = downstream_->AdapterIn(now);
+        const u32 vb = Boost() ? 0x18 : 0;
         u32 v = 0;
-        if (!session_) v = adapter ? 0x00 : 0x80;
-        else if (!adapter) v = 0x81;                          // B-device: no host mode
+        if (!session_) v = (adapter ? 0x00 : 0x80) | vb;
+        else if (!adapter) v = 0x81 | vb;                     // B-device: no host mode
+        else if (!vb) v = 0x01;                               // A-device, no 5 V yet: the ID pin only
         else v = 0x01 | 0x04 | 0x18 | (downstream_->Attached(now) ? 0x40 : 0);
         *value = v;
         return true;
@@ -237,6 +243,8 @@ void USB::HostControl(u32 v) {
 bool USB::HostService() {
     const uint64_t now = NowNs();
     const bool host = HostActive();
+    if (powered_ && session_ && !Boost()) hostIntrUsb_ |= 0x80;   // VBUSERROR: the 5 V went under host mode
+    powered_ = host;
     const bool attached = host && downstream_->Attached(now);
     if (attached && !devConnected_) {
         devConnected_ = true;

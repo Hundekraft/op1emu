@@ -140,6 +140,9 @@ public:
     // time for its script. Without one the controller is device-only, as before.
     void SetDownstream(std::unique_ptr<UsbDownstreamDevice> device);
     void SetTimeSource(std::function<uint64_t()> nowNs) { nowNs_ = std::move(nowNs); }
+    // The 5 V out (the power IC's OTG boost, power_ic.h): VBUS valid and host
+    // mode need it. Unset: off.
+    void SetVbusSource(std::function<bool()> on) { vbusOn_ = std::move(on); }
     // The guest started a session with the adapter in: the controller is the A-device (host).
     bool HostActive() const;
 
@@ -173,10 +176,13 @@ protected:
 
     std::unique_ptr<UsbDownstreamDevice> downstream_;
     std::function<uint64_t()> nowNs_;
+    std::function<bool()> vbusOn_;
+    bool Boost() const { return vbusOn_ && vbusOn_(); }
+    bool powered_ = false;                 // host mode had the 5 V: losing it is a VBUS error
     bool session_ = false;                 // USB_OTG_DEV_CTL SESSION
     bool resetting_ = false;               // POWER RESET held
     bool devConnected_ = false;            // CONNECT raised, DISCONNECT not yet
-    u8 hostIntrUsb_ = 0;                   // INTRUSB CONNECT (0x10) / DISCONNECT (0x20), W1C
+    u8 hostIntrUsb_ = 0;                   // INTRUSB CONNECT (0x10) / DISCONNECT (0x20) / VBUSERROR (0x80), W1C
     u16 hostCsr0_ = 0;                     // host CSR0 status bits (RXSTALL, ERROR, NAKTIMEOUT)
     u16 hostRxCsr_[USB_NUM_ENDPOINTS] = {};    // host RXCSR status bits (RXSTALL, ERROR)
     bool hostRxReq_[USB_NUM_ENDPOINTS] = {};   // REQPKT: an IN token outstanding (retried until the device has data)
