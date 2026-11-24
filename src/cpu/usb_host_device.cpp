@@ -142,6 +142,8 @@ bool UsbMidiKeyboard::Control(const USBSetupBytes& s, const std::vector<uint8_t>
 bool UsbMidiKeyboard::In(int ep, std::size_t maxp, uint64_t nowNs, std::vector<uint8_t>& data) {
     data.clear();
     if (ep != 1 || config_ == 0) return false;
+    // A keyboard keeps no backlog: notes played while no host polled (before enumeration) are gone.
+    while (next_ < events_.size() && events_[next_].ns + 100000000ULL < nowNs) next_++;
     while (next_ < events_.size() && events_[next_].ns <= nowNs && data.size() + 4 <= maxp) {
         data.insert(data.end(), events_[next_].packet, events_[next_].packet + 4);
         next_++;
