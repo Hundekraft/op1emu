@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -21,6 +22,7 @@ void Require(bool ok, const char* message) {
 constexpr u32 FADDR = 0x00, POWER = 0x04, INTRTX = 0x08, INTRRX = 0x0C, INTRUSB = 0x18, GLOBAL_CTL = 0x30,
               DEVCTL = 0x100, FIFO0 = 0x80, CSR0 = 0x204, COUNT0 = 0x210, TXCOUNT0 = 0x228;
 constexpr u32 EP1 = 0x240, RXMAXP = 0x08, RXCSR = 0x0C, RXCOUNT = 0x10, RXTYPE = 0x1C;
+constexpr u32 EP2 = 0x280, TXMAXP = 0x00, TXCSR = 0x04, TXTYPE = 0x14, TXCOUNT = 0x28, FIFO2 = 0x90;
 
 struct Bus {
     USB usb{0xFFC03800};
@@ -93,6 +95,9 @@ void EnumerateAndNote() {
     std::string err;
     auto kb = UsbMidiKeyboard::FromScript("attach@1;on@2:0:60:100;off@2:0:60;detach@5", &err);
     Require(kb != nullptr, err.c_str());
+    UsbMidiKeyboard* keys = kb.get();
+    const std::string outPath = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/op1emu-usbhost-out.txt";
+    Require(keys->SetOutLog(outPath), "OUT log file");
     b.usb.SetDownstream(std::move(kb));
     b.Wr(GLOBAL_CTL, 1);
     Require(b.Rd(DEVCTL) == 0x80, "no adapter: B-device, no session");
@@ -146,6 +151,35 @@ void EnumerateAndNote() {
     b.Wr(EP1 + RXCSR, 0x20);                              // clear RXPKTRDY, next IN
     b.Service();
     Require(!(b.Rd(EP1 + RXCSR) & 1), "NAK when nothing is left");
+
+    // bulk OUT on hardware EP2's TX half to the keyboard's 0x01, while EP1's IN request stays pending
+    b.Wr(EP2 + TXMAXP, 64);
+    b.Wr(EP2 + TXTYPE, 0x21);                             // bulk, target endpoint 1
+    b.Wr(EP2 + TXCSR, 0x48);                              // CLRDATATOG | FLUSHFIFO
+    const uint8_t out[12] = {0x0F, 0xF8, 0, 0, 0x09, 0x90, 0x3C, 0x64, 0x08, 0x80, 0x3C, 0x00};
+    b.Wr(EP2 + TXCOUNT, sizeof out);
+    for (int i = 0; i < 12; i += 2) b.Wr(FIFO2, u16(out[i] | out[i + 1] << 8));
+    b.Wr(EP2 + TXCSR, 0x01);                              // TXPKTRDY
+    b.Service();
+    Require(!(b.Rd(EP2 + TXCSR) & 1), "OUT packet taken: TXPKTRDY clear");
+    Require(b.Rd(INTRTX) & 4, "INTRTX bit 2");
+    b.Wr(INTRTX, 4);
+    Require(keys->Received().size() == 3 && keys->Received()[0].packet[1] == 0xF8 && keys->Received()[1].packet[2] == 0x3C &&
+                keys->Received()[2].packet[1] == 0x80 && keys->Received()[0].ns == 2000000000ULL,
+            "the keyboard got clock, note on, note off at the guest time");
+    Require(!(b.Rd(EP1 + RXCSR) & 1), "the IN pipe untouched by the OUT packet");
+    {
+        std::FILE* f = std::fopen(outPath.c_str(), "r");
+        char text[512] = {0};
+        Require(f && std::fread(text, 1, sizeof text - 1, f) > 0, "OUT log written");
+        std::fclose(f);
+        Require(std::strstr(text, "2.000000 0f f8 00 00 clock\n") && std::strstr(text, "09 90 3c 64 note-on ch1 60 100\n") &&
+                    std::strstr(text, "08 80 3c 00 note-off ch1 60 0\n"), "OUT log lines");
+        std::remove(outPath.c_str());
+    }
+    const uint8_t sp[4] = {0x03, 0xF2, 0x10, 0x01}, pb[4] = {0x0E, 0xE1, 0x00, 0x40}, st[4] = {0x0F, 0xFC, 0, 0};
+    Require(UsbMidiKeyboard::Describe(sp) == "song-position 144" && UsbMidiKeyboard::Describe(pb) == "pitch-bend ch2 0" &&
+                UsbMidiKeyboard::Describe(st) == "stop", "OUT log: song position, pitch bend, stop");
 
     b.boost = false;                                      // the 5 V fails under host mode
     b.Service();

@@ -154,7 +154,7 @@ bool USB::HostWrite(u32 offset, u32 value) {
         if (value & kTxPktRdy) {
             std::vector<uint8_t> data;
             while (!e.txFifo.empty()) { data.push_back(e.txFifo.front()); e.txFifo.pop(); }
-            if (funcAddr != downstream_->Address() || !downstream_->Out(hostTxTarget_[ep], data.data(), data.size()))
+            if (funcAddr != downstream_->Address() || !downstream_->Out(hostTxTarget_[ep], data.data(), data.size(), NowNs()))
                 (void)kTxError;                                // no NAK limit modelled: dropped, as acknowledged
             epTxInterrupts |= u8(1 << ep);
         }

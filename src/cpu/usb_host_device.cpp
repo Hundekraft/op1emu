@@ -151,7 +151,52 @@ bool UsbMidiKeyboard::In(int ep, std::size_t maxp, uint64_t nowNs, std::vector<u
     return !data.empty();
 }
 
-bool UsbMidiKeyboard::Out(int ep, const uint8_t*, std::size_t) { return ep == 1 && config_ != 0; }
+std::string UsbMidiKeyboard::Describe(const uint8_t p[4]) {
+    static const char* const kReal[8] = {"clock", "tick", "start", "continue", "stop", "undefined", "active-sensing", "reset"};
+    const int cin = p[0] & 15, st = p[1], ch = (st & 15) + 1;
+    char t[64];
+    if (cin >= 0x8 && cin <= 0xE && (st >> 4) == cin) {
+        switch (cin) {
+        case 0x8: std::snprintf(t, sizeof t, "note-off ch%d %d %d", ch, p[2], p[3]); break;
+        case 0x9: std::snprintf(t, sizeof t, "%s ch%d %d %d", p[3] ? "note-on" : "note-off", ch, p[2], p[3]); break;
+        case 0xA: std::snprintf(t, sizeof t, "poly-pressure ch%d %d %d", ch, p[2], p[3]); break;
+        case 0xB: std::snprintf(t, sizeof t, "cc ch%d %d %d", ch, p[2], p[3]); break;
+        case 0xC: std::snprintf(t, sizeof t, "program ch%d %d", ch, p[2]); break;
+        case 0xD: std::snprintf(t, sizeof t, "pressure ch%d %d", ch, p[2]); break;
+        default: std::snprintf(t, sizeof t, "pitch-bend ch%d %d", ch, (p[2] | p[3] << 7) - 8192); break;
+        }
+    } else if (cin == 0xF && st >= 0xF8) {
+        std::snprintf(t, sizeof t, "%s", kReal[st - 0xF8]);
+    } else if (cin == 0x3 && st == 0xF2) {
+        std::snprintf(t, sizeof t, "song-position %d", p[2] | p[3] << 7);
+    } else {
+        std::snprintf(t, sizeof t, "other");
+    }
+    return t;
+}
+
+bool UsbMidiKeyboard::SetOutLog(const std::string& path) {
+    if (outLog_) std::fclose(outLog_);
+    outLog_ = std::fopen(path.c_str(), "w");
+    return outLog_ != nullptr;
+}
+
+// What the OP-1 sends: kept and logged, never NAKed once configured (a keyboard's synth takes it all).
+bool UsbMidiKeyboard::Out(int ep, const uint8_t* data, std::size_t length, uint64_t nowNs) {
+    if (ep != 1 || config_ == 0) return false;
+    for (std::size_t i = 0; i + 4 <= length; i += 4) {
+        const uint8_t* p = data + i;
+        if (!p[0] && !p[1] && !p[2] && !p[3]) continue;          // padding
+        OutPacket o{nowNs, {p[0], p[1], p[2], p[3]}};
+        received_.push_back(o);
+        if (outLog_) {
+            std::fprintf(outLog_, "%.6f %02x %02x %02x %02x %s\n", double(nowNs) / 1e9, p[0], p[1], p[2], p[3],
+                         Describe(p).c_str());
+            std::fflush(outLog_);
+        }
+    }
+    return true;
+}
 
 std::unique_ptr<UsbDownstreamDevice> UsbDownstreamFromEnv() {
     const char* script = std::getenv("OP1EMU_USBHOST_MIDI");
@@ -163,5 +208,10 @@ std::unique_ptr<UsbDownstreamDevice> UsbDownstreamFromEnv() {
         return nullptr;
     }
     LogInfo("OP1EMU_USBHOST_MIDI: a USB-MIDI keyboard behind an OTG adapter");
+    const char* out = std::getenv("OP1EMU_USBHOST_MIDI_OUT");
+    if (out && *out) {
+        if (kb->SetOutLog(out)) LogInfo("OP1EMU_USBHOST_MIDI_OUT: what the OP-1 sends the keyboard goes to %s", out);
+        else LogError("OP1EMU_USBHOST_MIDI_OUT: can't write %s", out);
+    }
     return kb;
 }

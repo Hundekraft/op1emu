@@ -5,6 +5,7 @@
 // setup packets, IN tokens and OUT data the guest's host driver sends.
 
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,8 +26,8 @@ public:
     virtual bool Control(const USBSetupBytes& setup, const std::vector<uint8_t>& out, std::vector<uint8_t>& in) = 0;
     // An IN token on endpoint ep: false is a NAK; else `data` (up to maxp bytes).
     virtual bool In(int ep, std::size_t maxp, uint64_t nowNs, std::vector<uint8_t>& data) = 0;
-    // An OUT packet on endpoint ep: false is a NAK.
-    virtual bool Out(int ep, const uint8_t* data, std::size_t length) = 0;
+    // An OUT packet on endpoint ep at guest time nowNs: false is a NAK.
+    virtual bool Out(int ep, const uint8_t* data, std::size_t length, uint64_t nowNs) = 0;
     virtual uint8_t Address() const = 0;
     // SET_ADDRESS's status stage is done: the device answers at `address` from now on.
     virtual void SetAddress(uint8_t address) = 0;
@@ -40,6 +41,8 @@ public:
 //   off@T:CH:NOTE        note off
 //   cc@T:CH:CC:VAL       control change
 // e.g. OP1EMU_USBHOST_MIDI="attach@4;on@8:0:60:100;off@8.5:0:60;detach@12"
+// What the OP-1 sends it on 0x01 is kept (Received) and, with OP1EMU_USBHOST_MIDI_OUT=PATH, written to PATH one
+// line per USB-MIDI packet: guest seconds, the four bytes in hex, the message ("12.345678 09 90 3c 64 note-on ch1 60 100").
 class UsbMidiKeyboard : public UsbDownstreamDevice {
 public:
     // nullptr when the script has an error (the message goes to `error`).
@@ -50,12 +53,17 @@ public:
     void Reset() override;
     bool Control(const USBSetupBytes& setup, const std::vector<uint8_t>& out, std::vector<uint8_t>& in) override;
     bool In(int ep, std::size_t maxp, uint64_t nowNs, std::vector<uint8_t>& data) override;
-    bool Out(int ep, const uint8_t* data, std::size_t length) override;
+    bool Out(int ep, const uint8_t* data, std::size_t length, uint64_t nowNs) override;
     uint8_t Address() const override { return address_; }
     void SetAddress(uint8_t address) override { address_ = address; }
 
     uint8_t Configuration() const { return config_; }
     std::size_t PacketsSent() const { return next_; }
+    struct OutPacket { uint64_t ns; uint8_t packet[4]; };
+    const std::vector<OutPacket>& Received() const { return received_; }
+    // Each OUT packet's USB-MIDI packets as text lines into `path` (false: it can't be opened).
+    bool SetOutLog(const std::string& path);
+    static std::string Describe(const uint8_t packet[4]);
     static const std::vector<uint8_t>& DeviceDescriptor();
     static const std::vector<uint8_t>& ConfigDescriptor();
 
@@ -67,6 +75,10 @@ private:
     std::size_t next_ = 0;               // the next event to send
     uint8_t address_ = 0;
     uint8_t config_ = 0;
+    std::vector<OutPacket> received_;
+    std::FILE* outLog_ = nullptr;
+public:
+    ~UsbMidiKeyboard() override { if (outLog_) std::fclose(outLog_); }
 };
 
 // The device OP1EMU_USBHOST_MIDI describes, or nullptr when it is unset (or wrong: logged).
